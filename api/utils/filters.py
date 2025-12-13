@@ -19,6 +19,7 @@ from api.core.exceptions import InvalidFilterError
 
 # Allowed fields for filtering
 FILTERABLE_FIELDS = {
+    # Identity & Classification
     "company_code": "text",
     "name": "text",
     "status": "text",
@@ -30,15 +31,33 @@ FILTERABLE_FIELDS = {
     "vat_code": "text",
     "country_code": "text",
     "registration_date": "date",
+    # Raw financial data
     "employee_count": "numeric",
     "revenue": "numeric",
+    "gross_profit": "numeric",
+    "operating_profit": "numeric",
     "net_profit": "numeric",
     "total_assets": "numeric",
     "total_equity": "numeric",
+    "total_liabilities": "numeric",
     "share_capital": "numeric",
     "fiscal_year": "numeric",
     "sodra_debt": "numeric",
     "total_shareholders": "numeric",
+    # Derived metrics: Profitability (%)
+    "profit_margin": "numeric",
+    "gross_margin": "numeric",
+    "operating_margin": "numeric",
+    "roa": "numeric",
+    "roe": "numeric",
+    # Derived metrics: Leverage (ratio)
+    "debt_ratio": "numeric",
+    "equity_ratio": "numeric",
+    "debt_to_equity": "numeric",
+    # Derived metrics: Efficiency (per employee)
+    "revenue_per_employee": "numeric",
+    "profit_per_employee": "numeric",
+    "assets_per_employee": "numeric",
 }
 
 # SQL operators mapping

@@ -306,14 +306,29 @@ FIELD_PRESETS = {
     "summary": ["company_code", "name", "legal_form", "status", "municipality"],
     "standard": [
         "company_code", "name", "legal_form", "status", "municipality",
-        "employee_count", "revenue", "net_profit", "activity_code", "activity_name"
+        "employee_count", "revenue", "net_profit", "profit_margin", "debt_ratio",
+        "activity_code", "activity_name"
+    ],
+    "metrics": [
+        "company_code", "name",
+        # Profitability
+        "profit_margin", "gross_margin", "operating_margin", "roa", "roe",
+        # Leverage
+        "debt_ratio", "equity_ratio", "debt_to_equity",
+        # Efficiency
+        "revenue_per_employee", "profit_per_employee", "assets_per_employee"
     ],
     "full": [
         "id", "country_code", "company_code", "name", "address", "municipality",
         "status", "status_code", "registration_date", "vat_code",
         "legal_form", "legal_form_code",
         "employee_count", "employment_date", "activity_code", "activity_name", "sodra_debt",
-        "fiscal_year", "revenue", "net_profit", "total_assets", "total_equity", "total_liabilities",
+        "fiscal_year", "revenue", "gross_profit", "operating_profit", "net_profit",
+        "total_assets", "total_equity", "total_liabilities",
+        # Derived metrics
+        "profit_margin", "gross_margin", "operating_margin", "roa", "roe",
+        "debt_ratio", "equity_ratio", "debt_to_equity",
+        "revenue_per_employee", "profit_per_employee", "assets_per_employee",
         "share_capital", "total_shareholders"
     ],
 }
@@ -342,7 +357,13 @@ def _parse_sort(sort: Optional[str]) -> Optional[str]:
     if not sort:
         return None
 
-    sortable_fields = {"name", "revenue", "net_profit", "employee_count", "total_assets", "registration_date"}
+    sortable_fields = {
+        "name", "revenue", "net_profit", "employee_count", "total_assets", "registration_date",
+        # Derived metrics
+        "profit_margin", "gross_margin", "operating_margin", "roa", "roe",
+        "debt_ratio", "equity_ratio", "debt_to_equity",
+        "revenue_per_employee", "profit_per_employee", "assets_per_employee"
+    }
     parts = []
 
     for field in sort.split(","):

@@ -1039,8 +1039,9 @@ GET /api/v1/companies?fields=company_code,name,revenue
 
 **Presets**:
 - `summary`: company_code, name, legal_form, status, municipality
-- `standard`: summary + employee_count, revenue, net_profit, activity_code, activity_name
-- `full`: all available fields
+- `standard`: summary + employee_count, revenue, net_profit, profit_margin, debt_ratio, activity_code, activity_name
+- `metrics`: company_code, name + all derived financial metrics
+- `full`: all available fields including derived metrics
 
 #### Sorting
 
@@ -1050,7 +1051,7 @@ GET /api/v1/companies?sort=-revenue         # descending
 GET /api/v1/companies?sort=-revenue,name    # multiple fields
 ```
 
-**Sortable fields**: `name`, `revenue`, `net_profit`, `employee_count`, `total_assets`, `registration_date`
+**Sortable fields**: `name`, `revenue`, `net_profit`, `employee_count`, `total_assets`, `registration_date`, `profit_margin`, `gross_margin`, `operating_margin`, `roa`, `roe`, `debt_ratio`, `equity_ratio`, `debt_to_equity`, `revenue_per_employee`, `profit_per_employee`, `assets_per_employee`
 
 #### Filtering
 
@@ -1098,9 +1099,21 @@ GET /api/v1/companies?q=Teltonika&filter[revenue][gte]=10000000
 
 **Filterable Fields**:
 ```
-company_code, name, status, municipality, legal_form, activity_code,
-vat_code, registration_date, employee_count, revenue, net_profit,
-total_assets, total_equity, share_capital, fiscal_year, sodra_debt
+# Identity & Classification
+company_code, name, status, municipality, legal_form, activity_code, vat_code, registration_date
+
+# Raw Financial Data
+employee_count, revenue, gross_profit, operating_profit, net_profit,
+total_assets, total_equity, total_liabilities, share_capital, fiscal_year, sodra_debt
+
+# Derived Metrics: Profitability (%)
+profit_margin, gross_margin, operating_margin, roa, roe
+
+# Derived Metrics: Leverage (ratio 0-1+)
+debt_ratio, equity_ratio, debt_to_equity
+
+# Derived Metrics: Efficiency (per employee)
+revenue_per_employee, profit_per_employee, assets_per_employee
 ```
 
 ### Example Requests
@@ -1151,6 +1164,57 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 curl -H "X-API-Key: $API_KEY" \
   "http://localhost:8000/api/v1/stats/summary"
 ```
+
+#### Filter by Financial Health
+```bash
+# Find profitable, low-debt companies
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?filter[profit_margin][gte]=5&filter[debt_ratio][lte]=0.5&sort=-revenue"
+
+# High-efficiency teams (revenue per employee > 100K)
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?filter[revenue_per_employee][gte]=100000&sort=-revenue_per_employee"
+
+# High ROE companies with good margins
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?filter[roe][gte]=15&filter[profit_margin][gte]=10"
+```
+
+### Derived Financial Metrics
+
+The API provides 11 derived financial metrics calculated from raw financial data. All formulas follow industry standards (GAAP/IFRS/CFA Institute).
+
+#### Profitability Ratios (%)
+
+| Metric | Formula | Description | Healthy Range |
+|--------|---------|-------------|---------------|
+| `profit_margin` | `net_profit / revenue × 100` | % of revenue retained as net profit | 5-20% (varies by industry) |
+| `gross_margin` | `gross_profit / revenue × 100` | % after direct costs | 20-60% (varies by industry) |
+| `operating_margin` | `operating_profit / revenue × 100` | % after operating expenses | 10-25% |
+| `roa` | `net_profit / total_assets × 100` | Return on assets - efficiency | 5-15% |
+| `roe` | `net_profit / total_equity × 100` | Return on equity - shareholder return | 15-25% |
+
+#### Leverage Ratios (decimal)
+
+| Metric | Formula | Description | Healthy Range |
+|--------|---------|-------------|---------------|
+| `debt_ratio` | `total_liabilities / total_assets` | Portion financed by debt | < 0.5 (50%) |
+| `equity_ratio` | `total_equity / total_assets` | Portion owned by shareholders | > 0.5 (50%) |
+| `debt_to_equity` | `total_liabilities / total_equity` | Leverage ratio | < 1.5 |
+
+#### Efficiency Ratios (per employee, EUR)
+
+| Metric | Formula | Description | Notes |
+|--------|---------|-------------|-------|
+| `revenue_per_employee` | `revenue / employee_count` | Productivity measure | Higher = more productive |
+| `profit_per_employee` | `net_profit / employee_count` | Efficiency measure | Higher = more efficient |
+| `assets_per_employee` | `total_assets / employee_count` | Capital intensity | Varies by industry |
+
+**Notes**:
+- All metrics return `null` if required data is missing or would cause division by zero
+- Profitability ratios are expressed as percentages (e.g., `profit_margin: 8.5` means 8.5%)
+- Leverage ratios are expressed as decimals (e.g., `debt_ratio: 0.45` means 45%)
+- Efficiency ratios are in EUR (e.g., `revenue_per_employee: 150000` means €150,000)
 
 ### API Key Management
 
@@ -1246,10 +1310,11 @@ ORDER BY idx_scan DESC;
 
 ---
 
-*Document Version: 2.0*
+*Document Version: 2.1*
 *Last Updated: 2025-12-13*
 *Author: Claude Code*
 
 **Changelog**:
+- v2.1: Added 11 derived financial metrics (profitability, leverage, efficiency ratios)
 - v2.0: Added complete API Service documentation with filtering, authentication, and examples
 - v1.0: Initial documentation with database schema and ETL pipeline
