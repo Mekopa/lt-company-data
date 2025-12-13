@@ -1,0 +1,1255 @@
+# Lithuanian Company Data Service - Technical Documentation
+
+## Table of Contents
+
+1. [Overview](#overview)
+2. [Architecture](#architecture)
+3. [Database Schema](#database-schema)
+4. [Data Sources](#data-sources)
+5. [ETL Pipeline](#etl-pipeline)
+6. [API Service](#api-service)
+7. [Deployment](#deployment)
+8. [Operations](#operations)
+9. [Extending the System](#extending-the-system)
+
+---
+
+## Overview
+
+### Purpose
+A company data service that aggregates Lithuanian government data sources into a unified, queryable database. Designed to support:
+- Lead finding and qualification
+- Company research and enrichment
+- Business intelligence queries
+
+### Current Capabilities
+- **222,610** Lithuanian companies loaded
+- **1,080,830** financial statement records (2015-2025)
+- **124,883** companies with employment data
+- **119,333** companies with VAT information
+- Multi-country architecture ready for expansion
+
+### Tech Stack
+| Component | Technology |
+|-----------|------------|
+| Database | PostgreSQL 15 |
+| ETL | Python 3.11+ (pandas, psycopg2) |
+| API | FastAPI + asyncpg |
+| Container | Docker / Docker Compose |
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        DATA SOURCES (CSV)                           │
+│  JAR │ SODRA │ VMI │ RC (Financials) │ JADIS │ EVRK                │
+└──────────────────────────┬──────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      ETL PIPELINE (Python)                          │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐                 │
+│  │ Loaders     │  │ Transformers│  │ Orchestrator│                 │
+│  │ (per source)│  │ (pivot,dedup)│ │ (load_all)  │                 │
+│  └─────────────┘  └─────────────┘  └─────────────┘                 │
+└──────────────────────────┬──────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      PostgreSQL DATABASE                            │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐                 │
+│  │ Reference   │  │ Core Tables │  │ Materialized│                 │
+│  │ Tables      │  │             │  │ View        │                 │
+│  └─────────────┘  └─────────────┘  └─────────────┘                 │
+└──────────────────────────┬──────────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      API SERVICE (FastAPI)                          │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐                 │
+│  │ REST API    │  │ API Key     │  │ Response    │                 │
+│  │ /api/v1/*   │  │ Auth        │  │ Envelope    │                 │
+│  └─────────────┘  └─────────────┘  └─────────────┘                 │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Directory Structure
+
+```
+lt-company-data-service/
+├── docker-compose.yml          # PostgreSQL container config
+├── .env                        # Environment configuration
+├── .env.example                # Template for .env
+├── README.md                   # Quick start guide
+├── DOCUMENTATION.md            # This file
+│
+├── schema/                     # Database schema (SQL)
+│   ├── 001_reference_tables.sql
+│   ├── 002_core_tables.sql
+│   ├── 003_indexes.sql
+│   ├── 004_views.sql
+│   └── 005_api_tables.sql      # API keys table
+│
+├── etl/                        # ETL Pipeline (Python)
+│   ├── __init__.py
+│   ├── requirements.txt
+│   ├── config.py               # Configuration management
+│   ├── load_all.py             # CLI entry point
+│   └── loaders/
+│       ├── __init__.py
+│       ├── base.py             # ChunkedCSVReader, utilities
+│       ├── reference.py        # EVRK, UUID mapping
+│       ├── jar_companies.py    # Master company registry
+│       ├── sodra.py            # Employment data
+│       ├── vmi.py              # VAT information
+│       ├── financials.py       # Financial statements (pivot)
+│       ├── capital.py          # Share capital
+│       └── shareholders.py     # Shareholder counts
+│
+├── api/                        # REST API (FastAPI)
+│   ├── __init__.py
+│   ├── main.py                 # FastAPI application
+│   ├── config.py               # API configuration
+│   ├── requirements.txt
+│   ├── core/
+│   │   ├── database.py         # asyncpg connection pool
+│   │   ├── exceptions.py       # Custom exceptions
+│   │   └── security.py         # API key authentication
+│   ├── models/
+│   │   └── common.py           # Response envelope models
+│   ├── routers/
+│   │   ├── companies.py        # Company endpoints
+│   │   ├── search.py           # Search endpoint
+│   │   ├── reference.py        # Reference data endpoints
+│   │   ├── stats.py            # Statistics endpoints
+│   │   └── system.py           # Health, schema endpoints
+│   └── utils/
+│       └── filters.py          # Query filter parsing
+│
+├── scripts/
+│   └── generate_api_key.py     # API key generator
+│
+├── queries/                    # Test/validation SQL
+│   ├── test_companies.sql
+│   ├── test_financials.sql
+│   └── test_overview.sql
+│
+└── exports/                    # Exported data files
+```
+
+---
+
+## Database Schema
+
+### Entity Relationship Diagram
+
+```
+                    ┌──────────────────┐
+                    │    countries     │
+                    │ (code PK)        │
+                    └────────┬─────────┘
+                             │
+         ┌───────────────────┼───────────────────┐
+         │                   │                   │
+         ▼                   ▼                   ▼
+┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  legal_forms    │ │   companies     │ │ activity_codes  │
+│ (id PK)         │ │ (id PK)         │ │ (code PK)       │
+│ country_code FK │◄┤ country_code FK │ │                 │
+│                 │ │ legal_form_id FK│ │                 │
+└─────────────────┘ └────────┬────────┘ └─────────────────┘
+                             │
+         ┌───────────────────┼───────────────────┬──────────────────┐
+         │                   │                   │                  │
+         ▼                   ▼                   ▼                  ▼
+┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│company_employment│ │financial_       │ │ company_capital │ │company_         │
+│ (id PK)         │ │statements (id PK)│ │ (id PK)         │ │shareholders     │
+│ company_id FK   │ │ company_id FK   │ │ company_id FK   │ │ (id PK)         │
+│ snapshot_date   │ │ fiscal_year     │ │                 │ │ company_id FK   │
+└─────────────────┘ └─────────────────┘ └─────────────────┘ └─────────────────┘
+
+                    ┌──────────────────┐
+                    │  uuid_mapping    │
+                    │ (uuid PK)        │◄── Links financial data
+                    │ company_code     │    to companies
+                    └──────────────────┘
+```
+
+### Table Definitions
+
+#### Reference Tables
+
+**countries**
+```sql
+CREATE TABLE countries (
+    code CHAR(2) PRIMARY KEY,      -- ISO 3166-1 alpha-2 (LT, LV, EE)
+    name TEXT NOT NULL,            -- English name
+    name_local TEXT                -- Native name
+);
+```
+
+**legal_forms**
+```sql
+CREATE TABLE legal_forms (
+    id SERIAL PRIMARY KEY,
+    country_code CHAR(2) REFERENCES countries(code),
+    code TEXT NOT NULL,            -- Form code (310, 320, etc.)
+    name TEXT NOT NULL,            -- Full name
+    UNIQUE(country_code, code)
+);
+```
+Lithuanian legal forms:
+| Code | Name | English |
+|------|------|---------|
+| 310 | Uždaroji akcinė bendrovė | Private Limited Company (UAB) |
+| 320 | Akcinė bendrovė | Public Limited Company (AB) |
+| 140 | Mažoji bendrija | Small Partnership (MB) |
+| 305 | Viešoji įstaiga | Public Institution (VšĮ) |
+| 610 | Individuali įmonė | Sole Proprietorship (IĮ) |
+
+**activity_codes**
+```sql
+CREATE TABLE activity_codes (
+    code TEXT PRIMARY KEY,         -- EVRK/NACE code
+    name TEXT NOT NULL,            -- Lithuanian name
+    name_en TEXT,                  -- English name
+    level INT,                     -- Hierarchy level (1-5)
+    parent_code TEXT,              -- Parent code for hierarchy
+    notes TEXT
+);
+```
+
+**uuid_mapping**
+```sql
+CREATE TABLE uuid_mapping (
+    uuid UUID PRIMARY KEY,         -- UUID from financial systems
+    company_code TEXT NOT NULL,    -- ja_kodas
+    company_name TEXT
+);
+```
+**Critical**: Financial data sources use UUIDs. This table bridges them to `company_code`.
+
+#### Core Tables
+
+**companies**
+```sql
+CREATE TABLE companies (
+    id BIGSERIAL PRIMARY KEY,
+    country_code CHAR(2) NOT NULL REFERENCES countries(code),
+    company_code TEXT NOT NULL,    -- ja_kodas (9-digit for Lithuania)
+    name TEXT NOT NULL,
+    name_search TEXT,              -- Lowercase for search
+
+    legal_form_id INT REFERENCES legal_forms(id),
+    status TEXT,                   -- Status name
+    status_code TEXT,              -- Status code
+    status_date DATE,
+
+    address TEXT,
+    municipality TEXT,             -- From SODRA
+
+    vat_code TEXT,                 -- LT + 9/12 digits
+    vat_registered_date DATE,
+
+    registration_date DATE,
+
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW(),
+
+    UNIQUE(country_code, company_code)
+);
+```
+
+**company_employment**
+```sql
+CREATE TABLE company_employment (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    snapshot_date DATE NOT NULL,   -- Date of the data
+    employee_count INT,
+    activity_code TEXT,            -- EVRK code
+    activity_name TEXT,
+    sodra_debt DECIMAL(15,2),
+    sodra_deferred_debt DECIMAL(15,2),
+    UNIQUE(company_id, snapshot_date)
+);
+```
+
+**financial_statements**
+```sql
+CREATE TABLE financial_statements (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    fiscal_year INT NOT NULL,
+    period_start DATE,
+    period_end DATE,
+
+    -- Income Statement
+    revenue DECIMAL(18,2),              -- PARDAVIMO PAJAMOS
+    cost_of_sales DECIMAL(18,2),
+    gross_profit DECIMAL(18,2),
+    operating_profit DECIMAL(18,2),
+    net_profit DECIMAL(18,2),           -- GRYNASIS PELNAS
+
+    -- Balance Sheet
+    total_assets DECIMAL(18,2),
+    non_current_assets DECIMAL(18,2),   -- ILGALAIKIS TURTAS
+    current_assets DECIMAL(18,2),       -- TRUMPALAIKIS TURTAS
+    total_equity DECIMAL(18,2),         -- NUOSAVAS KAPITALAS
+    total_liabilities DECIMAL(18,2),
+
+    -- Raw JSON for all line items
+    raw_income JSONB,
+    raw_balance JSONB,
+
+    UNIQUE(company_id, fiscal_year)
+);
+```
+
+**company_capital**
+```sql
+CREATE TABLE company_capital (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    amount DECIMAL(18,2),
+    currency TEXT DEFAULT 'EUR',
+    effective_date DATE
+);
+```
+
+**company_shareholders**
+```sql
+CREATE TABLE company_shareholders (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    lt_individuals INT DEFAULT 0,       -- Lithuanian individual shareholders
+    lt_legal_entities INT DEFAULT 0,    -- Lithuanian corporate shareholders
+    foreign_individuals INT DEFAULT 0,
+    foreign_legal_entities INT DEFAULT 0
+);
+```
+
+#### Materialized View
+
+**company_overview** - Denormalized view for fast queries
+```sql
+CREATE MATERIALIZED VIEW company_overview AS
+SELECT
+    c.id, c.country_code, c.company_code, c.name, c.name_search,
+    c.address, c.municipality, c.status, c.registration_date, c.vat_code,
+    lf.name as legal_form, lf.code as legal_form_code,
+
+    -- Latest employment
+    emp.employee_count, emp.snapshot_date as employment_date,
+    emp.activity_code, emp.activity_name, emp.sodra_debt,
+
+    -- Latest financials
+    fin.fiscal_year, fin.revenue, fin.net_profit,
+    fin.total_assets, fin.total_equity, fin.total_liabilities,
+
+    -- Latest capital
+    cap.amount as share_capital,
+
+    -- Shareholders summary
+    COALESCE(sh.lt_individuals,0) + COALESCE(sh.lt_legal_entities,0) +
+    COALESCE(sh.foreign_individuals,0) + COALESCE(sh.foreign_legal_entities,0) as total_shareholders
+
+FROM companies c
+LEFT JOIN legal_forms lf ON c.legal_form_id = lf.id
+LEFT JOIN LATERAL (SELECT * FROM company_employment WHERE company_id = c.id ORDER BY snapshot_date DESC LIMIT 1) emp ON true
+LEFT JOIN LATERAL (SELECT * FROM financial_statements WHERE company_id = c.id ORDER BY fiscal_year DESC LIMIT 1) fin ON true
+LEFT JOIN LATERAL (SELECT * FROM company_capital WHERE company_id = c.id ORDER BY effective_date DESC LIMIT 1) cap ON true
+LEFT JOIN LATERAL (SELECT * FROM company_shareholders WHERE company_id = c.id LIMIT 1) sh ON true;
+```
+
+### Indexes
+
+Key indexes for performance:
+```sql
+-- Company lookups
+CREATE INDEX idx_companies_name_trgm ON companies USING gin(name_search gin_trgm_ops);
+CREATE INDEX idx_companies_country_code ON companies(country_code, company_code);
+
+-- Employment queries
+CREATE INDEX idx_employment_company ON company_employment(company_id);
+CREATE INDEX idx_employment_date ON company_employment(snapshot_date DESC);
+
+-- Financial queries
+CREATE INDEX idx_financials_company ON financial_statements(company_id);
+CREATE INDEX idx_financials_year ON financial_statements(fiscal_year DESC);
+CREATE INDEX idx_financials_revenue ON financial_statements(revenue DESC) WHERE revenue > 0;
+
+-- Materialized view
+CREATE INDEX idx_overview_name_trgm ON company_overview USING gin(name_search gin_trgm_ops);
+CREATE INDEX idx_overview_employees ON company_overview(employee_count DESC NULLS LAST);
+CREATE INDEX idx_overview_revenue ON company_overview(revenue DESC NULLS LAST);
+```
+
+---
+
+## Data Sources
+
+### Overview
+
+| Source | File Pattern | Delimiter | Encoding | Records | Update Frequency |
+|--------|--------------|-----------|----------|---------|------------------|
+| JAR (Registry) | JAR_IREGISTRUOTI.csv | `\|` (pipe) | UTF-8 | 222,610 | Weekly |
+| SODRA (Employment) | daily-*.csv | `;` (semicolon) | UTF-8-BOM | ~3.9M | Daily |
+| VMI (Tax) | VMI_MokesciuMoketojas.csv | `,` (comma) | UTF-8 | 910,257 | Monthly |
+| RC Pelnas | PelnoAtaskaita.csv | `,` (comma) | UTF-8 | 3,232,740 | Quarterly |
+| RC Balansas | BalansoAtaskaita.csv | `,` (comma) | UTF-8 | 4,799,743 | Quarterly |
+| UUID Mapping | JuridinisAsmuo_mapping.csv | `,` (comma) | UTF-8 | 529,504 | As needed |
+| JAR Kapitalas | JAR_Kapitalas.csv | `,` (comma) | UTF-8 | 101,235 | Monthly |
+| JADIS | JADIS_Dalyviai.csv | `,` (comma) | UTF-8 | 172,845 | Monthly |
+| EVRK | EVRK_klasifikatorius.csv | `,` (comma) | UTF-8 | 1,771 | Rarely |
+
+### Source Details
+
+#### JAR_IREGISTRUOTI.csv (Master Registry)
+**Source**: Registrų Centras (Centre of Registers)
+**URL**: https://www.registrucentras.lt/jar/
+
+| Column | Description | Example |
+|--------|-------------|---------|
+| ja_kodas | Company code (PK) | 304197060 |
+| ja_pavadinimas | Company name | UAB "Adima" |
+| adresas | Full address | Vilnius, T. Ševčenkos g. 19 |
+| ja_reg_data | Registration date | 2016-03-03 |
+| form_kodas | Legal form code | 310 |
+| form_pavadinimas | Legal form name | Uždaroji akcinė bendrovė |
+| stat_kodas | Status code | 0 |
+| stat_pavadinimas | Status name | Teisinis stat neįregistruotas |
+| stat_data_nuo | Status date | 2025-03-04 |
+| formavimo_data | Data formation date | 2025-12-12 |
+
+#### daily-*.csv (SODRA Employment)
+**Source**: SODRA (State Social Insurance Fund Board)
+**URL**: https://atvira.sodra.lt/
+
+| Column | Internal Name | Description |
+|--------|---------------|-------------|
+| Draudėjo kodas (code) | sodra_code | SODRA employer code |
+| Juridinių asmenų registro kodas (jarCode) | company_code | Links to ja_kodas |
+| Pavadinimas (name) | name | Company name |
+| Savivaldybė, kurioje registruota(municipality) | municipality | Municipality |
+| Ekonominės veiklos rūšies kodas(ecoActCode) | activity_code | EVRK code |
+| Ekonominės veiklos rūšies pavadinimas(ecoActName) | activity_name | Activity description |
+| Data (date) | date | Snapshot date |
+| Apdraustųjų skaičius (numInsured) | employee_count | Number of insured employees |
+| Skola Sodrai(debt) | sodra_debt | Current debt to SODRA |
+| Atidėta skola Sodrai(deferredDebt) | sodra_deferred_debt | Deferred debt |
+
+**Important**: File contains daily snapshots. ETL deduplicates to keep only the latest per company.
+
+#### PelnoAtaskaita.csv / BalansoAtaskaita.csv (Financial Statements)
+**Source**: Registrų Centras (from annual reports)
+**Format**: VERTICAL (one row per line item)
+
+| Column | Description |
+|--------|-------------|
+| juridinis_asmuo._id | Company UUID (needs mapping!) |
+| line_name | Financial line item name |
+| reiksme | Value in EUR |
+| laikotarpis_nuo | Period start |
+| laikotarpis_iki | Period end |
+
+**Key Line Items (Income Statement)**:
+| Lithuanian Name | English | DB Column |
+|-----------------|---------|-----------|
+| PARDAVIMO PAJAMOS | Revenue | revenue |
+| GRYNASIS PELNAS (NUOSTOLIAI) | Net Profit/Loss | net_profit |
+| TIPINĖS VEIKLOS PELNAS | Operating Profit | operating_profit |
+
+**Key Line Items (Balance Sheet)**:
+| Lithuanian Name | English | DB Column |
+|-----------------|---------|-----------|
+| ILGALAIKIS TURTAS | Non-current Assets | non_current_assets |
+| TRUMPALAIKIS TURTAS | Current Assets | current_assets |
+| NUOSAVAS KAPITALAS | Equity | total_equity |
+| MOKĖTINOS SUMOS IR ĮSIPAREIGOJIMAI | Liabilities | total_liabilities |
+
+**Important**: ETL pivots vertical format to horizontal (one row per company per year).
+
+#### VMI_MokesciuMoketojas.csv (Tax Registry)
+**Source**: VMI (State Tax Inspectorate)
+
+Key columns used:
+| Column | Description |
+|--------|-------------|
+| ja_kodas | Company code |
+| pvm_kodas | VAT number |
+| pvm_iregistruota | VAT registration date |
+
+---
+
+## ETL Pipeline
+
+### Load Order
+
+The ETL pipeline must run in this order due to dependencies:
+
+```
+1. Reference Data (no dependencies)
+   ├── EVRK_klasifikatorius.csv → activity_codes
+   └── JuridinisAsmuo_mapping.csv → uuid_mapping
+
+2. Master Companies (depends on: legal_forms auto-created)
+   └── JAR_IREGISTRUOTI.csv → companies + legal_forms
+
+3. Operational Data (depends on: companies)
+   ├── daily-*.csv → company_employment
+   └── VMI_MokesciuMoketojas.csv → companies.vat_code (UPDATE)
+
+4. Financial Data (depends on: companies + uuid_mapping)
+   ├── PelnoAtaskaita.csv → financial_statements
+   └── BalansoAtaskaita.csv → financial_statements (merged)
+
+5. Supplementary (depends on: companies + uuid_mapping)
+   ├── JAR_Kapitalas.csv → company_capital
+   └── JADIS_Dalyviai.csv → company_shareholders
+
+6. Post-Load
+   └── REFRESH MATERIALIZED VIEW company_overview
+```
+
+### Key Transformations
+
+#### SODRA Deduplication
+```python
+# SODRA files have multiple rows per company (daily snapshots)
+# Keep only the latest date per company
+df_sorted = df.sort_values(['company_code', 'date'])
+df_latest = df_sorted.groupby('company_code').last().reset_index()
+```
+
+#### Financial Statement Pivot
+```python
+# Source is vertical: one row per line item
+# Target is horizontal: one row per company per year
+
+# Group by company UUID + fiscal year
+# Map line_name to columns using LINE_MAPPING
+# Store unmapped items in raw_income / raw_balance JSONB
+```
+
+#### UUID Resolution
+```python
+# Financial data uses UUIDs, companies use ja_kodas
+uuid_to_code = dict(zip(mapping_df['_id'], mapping_df['ja_kodas']))
+df['company_code'] = df['juridinis_asmuo._id'].map(uuid_to_code)
+```
+
+### CLI Usage
+
+```bash
+# Full pipeline
+python -m etl.load_all
+
+# Specific step
+python -m etl.load_all --step reference
+python -m etl.load_all --step companies
+python -m etl.load_all --step employment
+python -m etl.load_all --step vat
+python -m etl.load_all --step financials
+python -m etl.load_all --step capital
+python -m etl.load_all --step shareholders
+python -m etl.load_all --step views
+
+# Refresh view only
+python -m etl.load_all --refresh-view
+
+# Show statistics
+python -m etl.load_all --stats
+
+# Custom data directory
+python -m etl.load_all --data-dir /path/to/csv/files
+
+# Verbose logging
+python -m etl.load_all -v
+```
+
+### Performance
+
+Typical load times on standard hardware:
+
+| Step | Records | Time |
+|------|---------|------|
+| reference | 531K | ~25s |
+| companies | 223K | ~30s |
+| employment | 3.9M → 125K | ~60s |
+| vat | 910K → 119K updates | ~45s |
+| financials | 8M → 1.08M | ~8min |
+| capital | 101K | ~10s |
+| shareholders | 173K | ~10s |
+| views refresh | - | ~10s |
+| **Total** | - | **~12min** |
+
+---
+
+## Deployment
+
+### Prerequisites
+
+- Docker & Docker Compose
+- Python 3.11+
+- ~10GB disk space (data files + database)
+
+### Initial Setup
+
+1. **Clone/Copy Project**
+   ```bash
+   cd /path/to/project
+   ```
+
+2. **Configure Environment**
+   ```bash
+   cp .env.example .env
+   # Edit .env with your settings
+   ```
+
+3. **Start PostgreSQL**
+   ```bash
+   docker compose up -d
+   # Wait for container to be healthy
+   docker compose ps
+   ```
+
+4. **Install Python Dependencies**
+   ```bash
+   pip install -r etl/requirements.txt
+   ```
+
+5. **Place Data Files**
+
+   Ensure CSV files are in the `DATA_DIR` specified in `.env`:
+   ```
+   /path/to/data/
+   ├── JAR_IREGISTRUOTI.csv
+   ├── daily-2025-10.csv
+   ├── VMI_MokesciuMoketojas.csv
+   ├── PelnoAtaskaita.csv
+   ├── BalansoAtaskaita.csv
+   ├── JuridinisAsmuo_mapping.csv
+   ├── JAR_Kapitalas.csv
+   ├── JADIS_Dalyviai.csv
+   └── EVRK_klasifikatorius.csv
+   ```
+
+6. **Run ETL**
+   ```bash
+   python -m etl.load_all
+   ```
+
+7. **Verify**
+   ```bash
+   python -m etl.load_all --stats
+   ```
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| DB_HOST | localhost | PostgreSQL host |
+| DB_PORT | 5433 | PostgreSQL port |
+| DB_NAME | companies | Database name |
+| DB_USER | postgres | Database user |
+| DB_PASSWORD | postgres | Database password |
+| DATA_DIR | /home/mekopa/LT_companies_data | CSV files location |
+| CHUNK_SIZE | 10000 | Rows per chunk for large files |
+| LOG_LEVEL | INFO | Logging level |
+
+### Docker Compose Configuration
+
+```yaml
+version: '3.8'
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: lt_companies_db
+    environment:
+      POSTGRES_DB: ${DB_NAME:-companies}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./schema:/docker-entrypoint-initdb.d:ro  # Auto-runs SQL on first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d companies"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+```
+
+---
+
+## Operations
+
+### Regular Data Updates
+
+#### Weekly: Company Registry (JAR)
+```bash
+# Download new JAR_IREGISTRUOTI.csv from Registrų Centras
+# Then reload:
+python -m etl.load_all --step companies
+python -m etl.load_all --refresh-view
+```
+
+#### Daily/Weekly: Employment Data (SODRA)
+```bash
+# Download new daily-YYYY-MM.csv from SODRA
+# Then reload:
+python -m etl.load_all --step employment
+python -m etl.load_all --refresh-view
+```
+
+#### Monthly: VAT Data (VMI)
+```bash
+python -m etl.load_all --step vat
+python -m etl.load_all --refresh-view
+```
+
+#### Quarterly: Financial Statements
+```bash
+# Download new PelnoAtaskaita.csv and BalansoAtaskaita.csv
+# This is the longest running step (~8 min)
+python -m etl.load_all --step financials
+python -m etl.load_all --refresh-view
+```
+
+### Monitoring
+
+#### Check Data Statistics
+```bash
+python -m etl.load_all --stats
+```
+
+Or via SQL:
+```sql
+SELECT * FROM data_statistics;
+```
+
+#### Check Latest Data Dates
+```sql
+SELECT
+    MAX(snapshot_date) as latest_employment,
+    (SELECT MAX(fiscal_year) FROM financial_statements) as latest_fiscal_year
+FROM company_employment;
+```
+
+### Backup & Restore
+
+#### Backup
+```bash
+docker exec lt_companies_db pg_dump -U postgres companies > backup_$(date +%Y%m%d).sql
+```
+
+#### Restore
+```bash
+docker exec -i lt_companies_db psql -U postgres companies < backup_20251213.sql
+```
+
+### Common Queries
+
+#### Find Company by Name
+```sql
+SELECT company_code, name, legal_form, employee_count, revenue
+FROM company_overview
+WHERE name ILIKE '%search term%'
+ORDER BY revenue DESC NULLS LAST
+LIMIT 20;
+```
+
+#### IT Companies with Employees
+```sql
+SELECT company_code, name, employee_count, revenue, municipality
+FROM company_overview
+WHERE activity_code LIKE '62%'
+  AND employee_count > 10
+ORDER BY revenue DESC NULLS LAST
+LIMIT 50;
+```
+
+#### Companies by Revenue Range
+```sql
+SELECT company_code, name, legal_form, revenue, net_profit
+FROM company_overview
+WHERE revenue BETWEEN 1000000 AND 10000000
+  AND net_profit > 0
+ORDER BY net_profit DESC
+LIMIT 50;
+```
+
+#### Companies by Municipality
+```sql
+SELECT municipality, COUNT(*) as companies, SUM(employee_count) as employees
+FROM company_overview
+WHERE municipality IS NOT NULL
+GROUP BY municipality
+ORDER BY companies DESC
+LIMIT 20;
+```
+
+---
+
+## Extending the System
+
+### Adding a New Country
+
+1. **Add Country Record**
+   ```sql
+   INSERT INTO countries (code, name, name_local)
+   VALUES ('LV', 'Latvia', 'Latvija');
+   ```
+
+2. **Create Country-Specific Loader**
+   ```python
+   # etl/loaders/lv_companies.py
+   def load_latvian_companies(data_dir: Path, country_code: str = 'LV'):
+       # Implement loader for Latvian data format
+       pass
+   ```
+
+3. **Add File Configuration**
+   ```python
+   # etl/config.py
+   FILE_CONFIGS['LV_COMPANIES.csv'] = {
+       'delimiter': ';',  # Adjust per actual format
+       'encoding': 'utf-8',
+       'description': 'Latvian company registry',
+   }
+   ```
+
+4. **Update Load Order in Orchestrator**
+   ```python
+   # etl/load_all.py - add to steps dict
+   'lv_companies': lambda: load_latvian_companies(data_dir),
+   ```
+
+### Adding New Data Fields
+
+1. **Add Column to Schema**
+   ```sql
+   ALTER TABLE companies ADD COLUMN website TEXT;
+   ALTER TABLE companies ADD COLUMN email TEXT;
+   ALTER TABLE companies ADD COLUMN phone TEXT;
+   ```
+
+2. **Update Materialized View**
+   ```sql
+   -- Drop and recreate with new columns
+   DROP MATERIALIZED VIEW company_overview;
+   CREATE MATERIALIZED VIEW company_overview AS ...;
+   -- Recreate indexes
+   ```
+
+3. **Create Loader for New Data Source**
+   ```python
+   # etl/loaders/contact_info.py
+   def load_contact_info(data_dir: Path):
+       # Load from Apollo, web scraping, etc.
+       pass
+   ```
+
+### Adding Enrichment Sources
+
+For external enrichment (Apollo, LinkedIn, etc.):
+
+1. **Create Enrichment Tables**
+   ```sql
+   CREATE TABLE company_contacts (
+       id SERIAL PRIMARY KEY,
+       company_id BIGINT REFERENCES companies(id),
+       full_name TEXT,
+       title TEXT,
+       email TEXT,
+       phone TEXT,
+       linkedin_url TEXT,
+       source TEXT,              -- 'apollo', 'linkedin', 'manual'
+       fetched_at TIMESTAMP,
+       created_at TIMESTAMP DEFAULT NOW()
+   );
+
+   CREATE TABLE company_enrichment (
+       company_id BIGINT REFERENCES companies(id) PRIMARY KEY,
+       website TEXT,
+       linkedin_url TEXT,
+       description TEXT,
+       technologies TEXT[],
+       enriched_at TIMESTAMP,
+       sources TEXT[]
+   );
+   ```
+
+2. **Create Enrichment Loader**
+   ```python
+   # etl/loaders/enrichment.py
+   def load_apollo_enrichment(data_dir: Path):
+       # Process Apollo API response files
+       pass
+   ```
+
+---
+
+## API Service
+
+The REST API provides programmatic access to all company data. Built with FastAPI and asyncpg for high performance.
+
+### Quick Start
+
+```bash
+# Install dependencies
+pip install -r api/requirements.txt
+
+# Generate API key
+python scripts/generate_api_key.py premium "My Key"
+# Save the generated key - it cannot be retrieved later!
+
+# Start server
+uvicorn api.main:app --host 0.0.0.0 --port 8000
+
+# Access documentation
+open http://localhost:8000/api/v1/docs
+```
+
+### Authentication
+
+All endpoints (except `/health`) require an API key via the `X-API-Key` header.
+
+```bash
+curl -H "X-API-Key: sk_premium_your_key_here" \
+  "http://localhost:8000/api/v1/companies"
+```
+
+### Response Envelope
+
+All responses follow a consistent format:
+
+```json
+{
+  "data": { ... } or [ ... ],
+  "meta": {
+    "timestamp": "2025-12-13T10:30:00Z",
+    "request_id": "abc123",
+    "version": "v1"
+  },
+  "pagination": {
+    "total": 150000,
+    "page": 1,
+    "page_size": 50,
+    "total_pages": 3000,
+    "has_next": true,
+    "has_prev": false
+  },
+  "links": {
+    "self": "/api/v1/companies?page=1",
+    "next": "/api/v1/companies?page=2"
+  }
+}
+```
+
+**Error Response**:
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid filter parameter",
+    "details": [{"field": "revenue", "issue": "must be numeric"}],
+    "request_id": "abc123"
+  },
+  "meta": { ... }
+}
+```
+
+### Endpoints
+
+#### Companies
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/companies` | List companies with filtering, pagination |
+| GET | `/api/v1/companies/{code}` | Get single company by registration code |
+| POST | `/api/v1/companies/batch` | Batch lookup (max 500 codes) |
+| GET | `/api/v1/companies/{code}/financials` | Financial statement history |
+| GET | `/api/v1/companies/{code}/employment` | Employment history |
+
+#### Search
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/companies?q=term` | Simple text search in name |
+| POST | `/api/v1/search` | Advanced search with complex filters |
+
+#### Reference Data
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/industries` | List EVRK/NACE codes |
+| GET | `/api/v1/industries/{code}` | Get industry with company count |
+| GET | `/api/v1/legal-forms` | List legal forms with counts |
+| GET | `/api/v1/municipalities` | List municipalities with stats |
+| GET | `/api/v1/countries` | List supported countries |
+
+#### Statistics
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/stats/summary` | Dataset overview |
+| GET | `/api/v1/stats/by-industry` | Stats grouped by industry |
+| GET | `/api/v1/stats/by-municipality` | Stats grouped by location |
+| GET | `/api/v1/stats/by-legal-form` | Stats grouped by legal form |
+| GET | `/api/v1/stats/by-size-band` | Stats by employee count bands |
+| GET | `/api/v1/stats/by-revenue-band` | Stats by revenue bands |
+
+#### System
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/health` | Health check (no auth required) |
+| GET | `/api/v1/schema` | API field definitions |
+
+### Query Parameters
+
+#### Pagination
+
+| Parameter | Type | Default | Max | Description |
+|-----------|------|---------|-----|-------------|
+| `page` | int | 1 | 200 | Page number (1-based) |
+| `page_size` | int | 50 | 500 | Results per page |
+
+#### Field Selection
+
+```bash
+# Preset fields
+GET /api/v1/companies?fields=summary
+GET /api/v1/companies?fields=standard  # default
+GET /api/v1/companies?fields=full
+
+# Custom fields
+GET /api/v1/companies?fields=company_code,name,revenue
+```
+
+**Presets**:
+- `summary`: company_code, name, legal_form, status, municipality
+- `standard`: summary + employee_count, revenue, net_profit, activity_code, activity_name
+- `full`: all available fields
+
+#### Sorting
+
+```bash
+GET /api/v1/companies?sort=revenue          # ascending
+GET /api/v1/companies?sort=-revenue         # descending
+GET /api/v1/companies?sort=-revenue,name    # multiple fields
+```
+
+**Sortable fields**: `name`, `revenue`, `net_profit`, `employee_count`, `total_assets`, `registration_date`
+
+#### Filtering
+
+Use the syntax: `filter[field][operator]=value`
+
+```bash
+# Revenue >= 1 million
+GET /api/v1/companies?filter[revenue][gte]=1000000
+
+# IT companies (NACE code starts with 62)
+GET /api/v1/companies?filter[activity_code][startswith]=62
+
+# Companies in Vilnius or Kaunas
+GET /api/v1/companies?filter[municipality][in]=Vilniaus m. sav.,Kauno m. sav.
+
+# Employees between 50 and 100
+GET /api/v1/companies?filter[employee_count][between]=50,100
+
+# Has VAT code (not null)
+GET /api/v1/companies?filter[vat_code][isnull]=false
+
+# Name contains "Software"
+GET /api/v1/companies?filter[name][contains]=Software
+
+# Combine search and filters
+GET /api/v1/companies?q=Teltonika&filter[revenue][gte]=10000000
+```
+
+**Supported Operators**:
+
+| Operator | Example | Description |
+|----------|---------|-------------|
+| `eq` | `filter[status]=Veikiantis` | Equal (default if omitted) |
+| `neq` | `filter[status][neq]=Likviduotas` | Not equal |
+| `gt` | `filter[revenue][gt]=1000000` | Greater than |
+| `gte` | `filter[revenue][gte]=1000000` | Greater than or equal |
+| `lt` | `filter[employee_count][lt]=10` | Less than |
+| `lte` | `filter[employee_count][lte]=100` | Less than or equal |
+| `in` | `filter[municipality][in]=Vilniaus,Kauno` | In list (comma-separated) |
+| `nin` | `filter[status][nin]=Likviduotas,Bankrutavęs` | Not in list |
+| `startswith` | `filter[activity_code][startswith]=62` | Prefix match |
+| `contains` | `filter[name][contains]=Software` | Contains (case-insensitive) |
+| `isnull` | `filter[vat_code][isnull]=false` | NULL check (true/false) |
+| `between` | `filter[revenue][between]=100000,500000` | Range (inclusive) |
+
+**Filterable Fields**:
+```
+company_code, name, status, municipality, legal_form, activity_code,
+vat_code, registration_date, employee_count, revenue, net_profit,
+total_assets, total_equity, share_capital, fiscal_year, sodra_debt
+```
+
+### Example Requests
+
+#### List IT Companies with Revenue > 5M
+```bash
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?filter[activity_code][startswith]=62&filter[revenue][gte]=5000000&sort=-revenue&page_size=10"
+```
+
+#### Get Single Company
+```bash
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies/122351387"
+```
+
+#### Financial History
+```bash
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies/122351387/financials?from_year=2020"
+```
+
+#### Batch Lookup
+```bash
+curl -X POST -H "X-API-Key: $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"company_codes": ["122351387", "304197060", "123456789"]}' \
+  "http://localhost:8000/api/v1/companies/batch"
+```
+
+#### Advanced Search
+```bash
+curl -X POST -H "X-API-Key: $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "software",
+    "filters": {
+      "municipality": "Vilniaus m. sav.",
+      "revenue": {"gte": 1000000}
+    },
+    "page_size": 20
+  }' \
+  "http://localhost:8000/api/v1/search"
+```
+
+#### Dataset Statistics
+```bash
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/stats/summary"
+```
+
+### API Key Management
+
+#### Generate New Key
+```bash
+python scripts/generate_api_key.py [tier] [name]
+
+# Examples:
+python scripts/generate_api_key.py standard "Web App"
+python scripts/generate_api_key.py premium "Internal Service"
+```
+
+**Tiers**:
+- `free`: 10 req/min, 500 req/day
+- `standard`: 60 req/min, 10,000 req/day
+- `premium`: 300 req/min, 100,000 req/day
+
+#### API Keys Table
+```sql
+CREATE TABLE api_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    key_hash TEXT UNIQUE NOT NULL,
+    key_prefix TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'standard',
+    is_active BOOLEAN DEFAULT true,
+    rate_limit_per_minute INT DEFAULT 60,
+    rate_limit_per_day INT DEFAULT 10000,
+    owner_email TEXT,
+    created_at TIMESTAMP DEFAULT NOW(),
+    last_used_at TIMESTAMP,
+    expires_at TIMESTAMP
+);
+```
+
+### Error Codes
+
+| HTTP Status | Code | Description |
+|-------------|------|-------------|
+| 400 | `VALIDATION_ERROR` | Invalid request parameters |
+| 400 | `INVALID_FILTER` | Unknown field or operator |
+| 401 | `UNAUTHORIZED` | Missing or invalid API key |
+| 403 | `FORBIDDEN` | Key deactivated or insufficient permissions |
+| 404 | `NOT_FOUND` | Resource not found |
+| 429 | `RATE_LIMIT_EXCEEDED` | Too many requests |
+| 500 | `INTERNAL_ERROR` | Server error |
+
+---
+
+## Appendix
+
+### Data Quality Notes
+
+1. **Company Names**: May contain extra quotes. Cleaned during load.
+2. **SODRA Activity Codes**: 94% fill rate. Some companies have code "0" = unknown.
+3. **Financial Data**: Only companies that file annual reports (~200K of 223K).
+4. **VAT Codes**: 54% of companies are VAT payers.
+5. **Status Field**: "Teisinis stat neįregistruotas" is the default/active status.
+
+### Troubleshooting
+
+**ETL fails with "column not found"**
+- Check if source file format changed
+- Verify delimiter in FILE_CONFIGS
+
+**Materialized view refresh fails**
+- Ensure no active transactions
+- Check for disk space
+
+**Slow queries**
+- Run `ANALYZE company_overview;`
+- Check if indexes exist: `\di` in psql
+
+### Useful SQL
+
+```sql
+-- Rebuild all indexes
+REINDEX DATABASE companies;
+
+-- Vacuum and analyze
+VACUUM ANALYZE;
+
+-- Check table sizes
+SELECT relname, pg_size_pretty(pg_total_relation_size(relid))
+FROM pg_catalog.pg_statio_user_tables
+ORDER BY pg_total_relation_size(relid) DESC;
+
+-- Check index usage
+SELECT indexrelname, idx_scan, idx_tup_read
+FROM pg_stat_user_indexes
+ORDER BY idx_scan DESC;
+```
+
+---
+
+*Document Version: 2.0*
+*Last Updated: 2025-12-13*
+*Author: Claude Code*
+
+**Changelog**:
+- v2.0: Added complete API Service documentation with filtering, authentication, and examples
+- v1.0: Initial documentation with database schema and ETL pipeline
