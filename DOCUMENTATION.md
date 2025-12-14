@@ -27,6 +27,12 @@ A company data service that aggregates Lithuanian government data sources into a
 - **1,080,830** financial statement records (2015-2025)
 - **124,883** companies with employment data
 - **119,333** companies with VAT information
+- **156,431** companies with contact data (scraped from rekvizitai.vz.lt)
+  - **139,613** emails (89%)
+  - **147,180** phone numbers (94%)
+  - **118,600** manager names (76%)
+  - **12,171** Facebook pages (8%)
+  - **2,009** LinkedIn pages (1.3%)
 - Multi-country architecture ready for expansion
 
 ### Tech Stack
@@ -90,23 +96,30 @@ lt-company-data-service/
 │   ├── 002_core_tables.sql
 │   ├── 003_indexes.sql
 │   ├── 004_views.sql
-│   └── 005_api_tables.sql      # API keys table
+│   ├── 005_api_tables.sql      # API keys table
+│   ├── 006_derived_metrics.sql # Financial ratios in view
+│   └── 007_scraping_tables.sql # Contact scraping tables
 │
 ├── etl/                        # ETL Pipeline (Python)
 │   ├── __init__.py
 │   ├── requirements.txt
 │   ├── config.py               # Configuration management
 │   ├── load_all.py             # CLI entry point
-│   └── loaders/
+│   ├── loaders/
+│   │   ├── __init__.py
+│   │   ├── base.py             # ChunkedCSVReader, utilities
+│   │   ├── reference.py        # EVRK, UUID mapping
+│   │   ├── jar_companies.py    # Master company registry
+│   │   ├── sodra.py            # Employment data
+│   │   ├── vmi.py              # VAT information
+│   │   ├── financials.py       # Financial statements (pivot)
+│   │   ├── capital.py          # Share capital
+│   │   └── shareholders.py     # Shareholder counts
+│   │
+│   └── scrapers/               # Web scrapers
 │       ├── __init__.py
-│       ├── base.py             # ChunkedCSVReader, utilities
-│       ├── reference.py        # EVRK, UUID mapping
-│       ├── jar_companies.py    # Master company registry
-│       ├── sodra.py            # Employment data
-│       ├── vmi.py              # VAT information
-│       ├── financials.py       # Financial statements (pivot)
-│       ├── capital.py          # Share capital
-│       └── shareholders.py     # Shareholder counts
+│       ├── validate_slugs.py   # Slug validation tool
+│       └── rekvizitai_scraper.py  # Contact data scraper
 │
 ├── api/                        # REST API (FastAPI)
 │   ├── __init__.py
@@ -232,6 +245,30 @@ CREATE TABLE uuid_mapping (
 ```
 **Critical**: Financial data sources use UUIDs. This table bridges them to `company_code`.
 
+#### Combined View
+
+**company_with_contacts** - Joins company_overview with contact data
+```sql
+CREATE VIEW company_with_contacts AS
+SELECT
+    co.*,
+    cc.email AS contact_email,
+    cc.website AS contact_website,
+    cc.phones AS contact_phones,
+    cc.facebook,
+    cc.linkedin,
+    cc.instagram,
+    cc.manager_name,
+    cc.rekvizitai_rating,
+    cc.description AS rekvizitai_description,
+    sq.status AS scrape_status,
+    sq.last_error AS scrape_error
+FROM company_overview co
+LEFT JOIN company_contacts cc ON co.id = cc.company_id
+LEFT JOIN scrape_queue sq ON co.id = sq.company_id;
+```
+This view is used by the API to serve contact data alongside company data.
+
 #### Core Tables
 
 **companies**
@@ -329,6 +366,61 @@ CREATE TABLE company_shareholders (
     lt_legal_entities INT DEFAULT 0,    -- Lithuanian corporate shareholders
     foreign_individuals INT DEFAULT 0,
     foreign_legal_entities INT DEFAULT 0
+);
+```
+
+#### Contact Data Tables (from rekvizitai.vz.lt)
+
+**scrape_queue** - Tracks scraping progress
+```sql
+CREATE TABLE scrape_queue (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id),
+    company_code TEXT NOT NULL,
+    company_name TEXT NOT NULL,
+    generated_slug TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending, success, failed, skipped
+    attempts INT DEFAULT 0,
+    last_attempt_at TIMESTAMP,
+    last_http_status INT,
+    last_error TEXT,
+    created_at TIMESTAMP DEFAULT NOW(),
+    completed_at TIMESTAMP,
+    UNIQUE(company_id)
+);
+```
+
+**company_contacts** - Scraped contact data
+```sql
+CREATE TABLE company_contacts (
+    id BIGSERIAL PRIMARY KEY,
+    company_id BIGINT NOT NULL REFERENCES companies(id),
+    company_code TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'rekvizitai.vz.lt',
+    source_url TEXT,
+    scraped_at TIMESTAMP DEFAULT NOW(),
+
+    -- Contact info
+    email TEXT,
+    website TEXT,
+    phones TEXT[],              -- Array of phone numbers
+
+    -- Social media
+    facebook TEXT,
+    linkedin TEXT,
+    instagram TEXT,
+    twitter TEXT,
+    youtube TEXT,
+
+    -- Manager/Director
+    manager_name TEXT,
+
+    -- Additional data
+    rekvizitai_rating DECIMAL(3,1),
+    logo_url TEXT,
+    description TEXT,
+
+    UNIQUE(company_id)
 );
 ```
 
@@ -586,6 +678,92 @@ Typical load times on standard hardware:
 | shareholders | 173K | ~10s |
 | views refresh | - | ~10s |
 | **Total** | - | **~12min** |
+
+---
+
+## Contact Data Scraper
+
+The system includes a web scraper that fetches contact information from rekvizitai.vz.lt for all companies.
+
+### What It Scrapes
+
+| Field | Description | Coverage |
+|-------|-------------|----------|
+| `contact_email` | Primary email address | 89% |
+| `contact_phones` | Array of phone numbers | 94% |
+| `contact_website` | Company website URL | 26% |
+| `manager_name` | CEO/Director name | 76% |
+| `facebook` | Facebook page URL | 8% |
+| `linkedin` | LinkedIn company URL | 1.3% |
+| `instagram` | Instagram profile URL | 2% |
+| `rekvizitai_rating` | Rekvizitai's 1-10 rating | 100% |
+| `description` | Company summary paragraph | 100% |
+
+### How It Works
+
+1. **Slug Generation**: Converts company name to URL slug
+   - Remove legal forms (UAB, AB, MB, etc.)
+   - Convert Lithuanian chars to ASCII (ė→e, š→s, etc.)
+   - Replace spaces with underscores
+
+2. **Page Fetching**: Requests `https://rekvizitai.vz.lt/en/company/{slug}/`
+
+3. **Data Extraction**: Parses JSON-LD structured data + HTML
+
+4. **Progress Tracking**: Saves status in `scrape_queue` table
+
+### Scrape Status Values
+
+| Status | Meaning | Count |
+|--------|---------|-------|
+| `success` | Found and scraped | 156,431 |
+| `skipped` | Company not on rekvizitai | 52,439 |
+| `failed` | Bad company name (empty slug) | 13,740 |
+| `pending` | Not yet scraped | 0 |
+
+### Running the Scraper
+
+```bash
+# Check current status
+python -m etl.scrapers.rekvizitai_scraper --status
+
+# Populate queue (first time only)
+python -m etl.scrapers.rekvizitai_scraper --populate
+
+# Run scraper (5 workers, ~4 hours for full scrape)
+python -m etl.scrapers.rekvizitai_scraper --workers 5 --delay 0.3
+
+# Run in background
+nohup python -m etl.scrapers.rekvizitai_scraper --workers 5 --delay 0.3 > /tmp/scraper.log 2>&1 &
+
+# Monitor progress
+tail -f /tmp/scraper.log
+```
+
+### CLI Options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--workers` | 5 | Number of parallel workers |
+| `--delay` | 0.3 | Seconds between requests per worker |
+| `--batch-size` | 100 | Companies per batch |
+| `--status` | - | Show progress and exit |
+| `--populate` | - | Add companies to queue and exit |
+
+### Performance
+
+| Workers | Delay | Rate | Time for 222K |
+|---------|-------|------|---------------|
+| 5 | 0.3s | ~16/sec | ~4 hours |
+| 10 | 0.3s | ~30/sec | ~2 hours |
+
+### Resumability
+
+The scraper is fully resumable:
+- Progress saved in `scrape_queue` table
+- If interrupted, restart with same command
+- Only `pending` companies will be processed
+- Failed companies can be retried (up to 3 attempts)
 
 ---
 
@@ -1041,7 +1219,9 @@ GET /api/v1/companies?fields=company_code,name,revenue
 - `summary`: company_code, name, legal_form, status, municipality
 - `standard`: summary + employee_count, revenue, net_profit, profit_margin, debt_ratio, activity_code, activity_name
 - `metrics`: company_code, name + all derived financial metrics
-- `full`: all available fields including derived metrics
+- `contacts`: company_code, name, municipality + contact_email, contact_website, contact_phones, manager_name, facebook, linkedin, instagram
+- `leads`: company_code, name, legal_form, municipality, employee_count, revenue, profit_margin, activity_code, activity_name + contact_email, contact_phones, contact_website, manager_name, facebook, linkedin
+- `full`: all available fields including derived metrics and contact data
 
 #### Sorting
 
@@ -1114,6 +1294,10 @@ debt_ratio, equity_ratio, debt_to_equity
 
 # Derived Metrics: Efficiency (per employee)
 revenue_per_employee, profit_per_employee, assets_per_employee
+
+# Contact Data (from rekvizitai.vz.lt)
+contact_email, contact_website, manager_name, facebook, linkedin, instagram,
+rekvizitai_rating, scrape_status
 ```
 
 ### Example Requests
@@ -1180,6 +1364,29 @@ curl -H "X-API-Key: $API_KEY" \
   "http://localhost:8000/api/v1/companies?filter[roe][gte]=15&filter[profit_margin][gte]=10"
 ```
 
+#### Lead Generation Queries
+```bash
+# Get companies with email for outreach
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?fields=leads&filter[contact_email][isnull]=false&page_size=50"
+
+# IT companies with contact info
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?fields=leads&filter[activity_code][startswith]=62&filter[contact_email][isnull]=false"
+
+# Get contact data only
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?fields=contacts&filter[manager_name][isnull]=false&page_size=100"
+
+# Companies with LinkedIn profiles
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?fields=leads&filter[linkedin][isnull]=false&sort=-revenue"
+
+# High-revenue companies with email and manager name
+curl -H "X-API-Key: $API_KEY" \
+  "http://localhost:8000/api/v1/companies?fields=leads&filter[revenue][gte]=1000000&filter[contact_email][isnull]=false&filter[manager_name][isnull]=false"
+```
+
 ### Derived Financial Metrics
 
 The API provides 11 derived financial metrics calculated from raw financial data. All formulas follow industry standards (GAAP/IFRS/CFA Institute).
@@ -1215,6 +1422,95 @@ The API provides 11 derived financial metrics calculated from raw financial data
 - Profitability ratios are expressed as percentages (e.g., `profit_margin: 8.5` means 8.5%)
 - Leverage ratios are expressed as decimals (e.g., `debt_ratio: 0.45` means 45%)
 - Efficiency ratios are in EUR (e.g., `revenue_per_employee: 150000` means €150,000)
+
+### Complete Field Reference
+
+All fields available via the API (50 total):
+
+#### Identity & Classification
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `id` | int | Internal ID | 12345 |
+| `country_code` | text | ISO country code | "LT" |
+| `company_code` | text | Registration code | "304197060" |
+| `name` | text | Company name | "UAB Adima" |
+| `legal_form` | text | Legal form name | "Uždaroji akcinė bendrovė" |
+| `legal_form_code` | text | Legal form code | "310" |
+| `status` | text | Company status | "Teisinis stat neįregistruotas" |
+| `status_code` | text | Status code | "0" |
+| `registration_date` | date | Founded date | "2016-03-03" |
+| `vat_code` | text | VAT number | "LT100014047813" |
+
+#### Location
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `address` | text | Full address | "Vilnius, T. Ševčenkos g. 19" |
+| `municipality` | text | Municipality | "Vilniaus m. sav." |
+
+#### Activity & Employment
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `activity_code` | text | EVRK/NACE code | "620100" |
+| `activity_name` | text | Activity description | "Kompiuterių programavimo veikla" |
+| `employee_count` | int | Number of employees | 150 |
+| `employment_date` | date | Employment data date | "2025-10-31" |
+| `sodra_debt` | decimal | Debt to SODRA | 0.00 |
+
+#### Raw Financial Data
+| Field | Type | Description | Example |
+|-------|------|-------------|---------|
+| `fiscal_year` | int | Financial year | 2024 |
+| `revenue` | decimal | Sales revenue (EUR) | 5000000.00 |
+| `gross_profit` | decimal | Gross profit (EUR) | 2000000.00 |
+| `operating_profit` | decimal | Operating profit (EUR) | 800000.00 |
+| `net_profit` | decimal | Net profit (EUR) | 600000.00 |
+| `total_assets` | decimal | Total assets (EUR) | 3000000.00 |
+| `total_equity` | decimal | Shareholder equity (EUR) | 1500000.00 |
+| `total_liabilities` | decimal | Total liabilities (EUR) | 1500000.00 |
+| `share_capital` | decimal | Registered capital (EUR) | 100000.00 |
+| `total_shareholders` | int | Number of shareholders | 3 |
+
+#### Derived Metrics: Profitability (%)
+| Field | Type | Description | Formula |
+|-------|------|-------------|---------|
+| `profit_margin` | decimal | Net profit margin | net_profit / revenue × 100 |
+| `gross_margin` | decimal | Gross margin | gross_profit / revenue × 100 |
+| `operating_margin` | decimal | Operating margin | operating_profit / revenue × 100 |
+| `roa` | decimal | Return on assets | net_profit / total_assets × 100 |
+| `roe` | decimal | Return on equity | net_profit / total_equity × 100 |
+
+#### Derived Metrics: Leverage (ratio)
+| Field | Type | Description | Formula |
+|-------|------|-------------|---------|
+| `debt_ratio` | decimal | Debt ratio | total_liabilities / total_assets |
+| `equity_ratio` | decimal | Equity ratio | total_equity / total_assets |
+| `debt_to_equity` | decimal | Debt-to-equity | total_liabilities / total_equity |
+
+#### Derived Metrics: Efficiency (EUR per employee)
+| Field | Type | Description | Formula |
+|-------|------|-------------|---------|
+| `revenue_per_employee` | decimal | Revenue per employee | revenue / employee_count |
+| `profit_per_employee` | decimal | Profit per employee | net_profit / employee_count |
+| `assets_per_employee` | decimal | Assets per employee | total_assets / employee_count |
+
+#### Contact Data (from rekvizitai.vz.lt)
+| Field | Type | Description | Coverage |
+|-------|------|-------------|----------|
+| `contact_email` | text | Primary email | 89% |
+| `contact_website` | text | Website URL | 26% |
+| `contact_phones` | text[] | Phone numbers array | 94% |
+| `manager_name` | text | CEO/Director name | 76% |
+| `facebook` | text | Facebook page URL | 8% |
+| `linkedin` | text | LinkedIn company URL | 1.3% |
+| `instagram` | text | Instagram URL | 2% |
+| `rekvizitai_rating` | decimal | 1-10 rating | 100% |
+| `scrape_status` | text | Scrape result | success/skipped/failed |
+
+**Notes**:
+- Fields return `null` when data is not available
+- Contact fields require successful scrape (`scrape_status = 'success'`)
+- All monetary values are in EUR
+- Percentages are stored as numbers (e.g., 8.5 means 8.5%)
 
 ### API Key Management
 
@@ -1310,11 +1606,16 @@ ORDER BY idx_scan DESC;
 
 ---
 
-*Document Version: 2.1*
-*Last Updated: 2025-12-13*
-*Author: Claude Code*
+*Document Version: 3.0*
+*Last Updated: 2025-12-14*
 
 **Changelog**:
+- v3.0: Added contact data scraping from rekvizitai.vz.lt (156K emails, 147K phones, 118K manager names)
+  - New tables: `scrape_queue`, `company_contacts`
+  - New view: `company_with_contacts`
+  - New API presets: `contacts`, `leads`
+  - New filterable fields: contact_email, manager_name, facebook, linkedin, etc.
+  - Added Contact Data Scraper section with CLI documentation
 - v2.1: Added 11 derived financial metrics (profitability, leverage, efficiency ratios)
 - v2.0: Added complete API Service documentation with filtering, authentication, and examples
 - v1.0: Initial documentation with database schema and ETL pipeline

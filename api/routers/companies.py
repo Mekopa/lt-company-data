@@ -77,14 +77,14 @@ async def list_companies(
     order_by = _parse_sort(sort) or "id DESC"
 
     # Count total (only with filter params, not pagination)
-    count_query = f"SELECT COUNT(*) FROM company_overview WHERE {where_clause}"
+    count_query = f"SELECT COUNT(*) FROM company_with_contacts WHERE {where_clause}"
 
     # Build main query with pagination
     offset = (page - 1) * page_size
 
     query = f"""
         SELECT {', '.join(select_fields)}
-        FROM company_overview
+        FROM company_with_contacts
         WHERE {where_clause}
         ORDER BY {order_by}
         LIMIT ${param_idx} OFFSET ${param_idx + 1}
@@ -141,7 +141,7 @@ async def get_company(
 
     query = f"""
         SELECT {', '.join(select_fields)}
-        FROM company_overview
+        FROM company_with_contacts
         WHERE company_code = $1
     """
 
@@ -180,7 +180,7 @@ async def batch_lookup(
 
     query = """
         SELECT *
-        FROM company_overview
+        FROM company_with_contacts
         WHERE company_code = ANY($1)
     """
 
@@ -318,6 +318,21 @@ FIELD_PRESETS = {
         # Efficiency
         "revenue_per_employee", "profit_per_employee", "assets_per_employee"
     ],
+    "contacts": [
+        "company_code", "name", "municipality",
+        # Contact info
+        "contact_email", "contact_website", "contact_phones",
+        "manager_name", "facebook", "linkedin", "instagram"
+    ],
+    "leads": [
+        # Best preset for lead generation
+        "company_code", "name", "legal_form", "municipality",
+        "employee_count", "revenue", "profit_margin",
+        "activity_code", "activity_name",
+        # Contact info
+        "contact_email", "contact_phones", "contact_website",
+        "manager_name", "facebook", "linkedin"
+    ],
     "full": [
         "id", "country_code", "company_code", "name", "address", "municipality",
         "status", "status_code", "registration_date", "vat_code",
@@ -329,7 +344,11 @@ FIELD_PRESETS = {
         "profit_margin", "gross_margin", "operating_margin", "roa", "roe",
         "debt_ratio", "equity_ratio", "debt_to_equity",
         "revenue_per_employee", "profit_per_employee", "assets_per_employee",
-        "share_capital", "total_shareholders"
+        "share_capital", "total_shareholders",
+        # Contact info (from rekvizitai.vz.lt)
+        "contact_email", "contact_website", "contact_phones",
+        "manager_name", "facebook", "linkedin", "instagram",
+        "rekvizitai_rating", "scrape_status"
     ],
 }
 

@@ -58,6 +58,15 @@ FILTERABLE_FIELDS = {
     "revenue_per_employee": "numeric",
     "profit_per_employee": "numeric",
     "assets_per_employee": "numeric",
+    # Contact info (from rekvizitai.vz.lt)
+    "contact_email": "text",
+    "contact_website": "text",
+    "manager_name": "text",
+    "facebook": "text",
+    "linkedin": "text",
+    "instagram": "text",
+    "rekvizitai_rating": "numeric",
+    "scrape_status": "text",
 }
 
 # SQL operators mapping
