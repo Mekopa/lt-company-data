@@ -462,46 +462,89 @@ GET /industries
 
 ## Filtering
 
-### Available Filters
+### Boolean Flags (Convenience Filters)
 
-| Parameter | Type | Description | Example |
-|-----------|------|-------------|---------|
-| `company_code` | string | Exact match | `123456789` |
-| `name` | string | Partial match (contains) | `software` |
-| `municipality` | string | Exact match | `Vilnius` |
-| `legal_form` | string | Exact match | `UAB` |
-| `status` | string | Company status | `active` |
-| `activity_code` | string | EVRK code | `62.01` |
-| `min_revenue` | number | Minimum revenue (EUR) | `100000` |
-| `max_revenue` | number | Maximum revenue (EUR) | `1000000` |
-| `min_employees` | integer | Minimum employee count | `10` |
-| `max_employees` | integer | Maximum employee count | `100` |
-| `min_profit_margin` | number | Minimum profit margin (0-1) | `0.1` |
-| `max_profit_margin` | number | Maximum profit margin (0-1) | `0.5` |
-| `has_email` | boolean | Has contact email | `true` |
-| `has_phone` | boolean | Has contact phone | `true` |
-| `scrape_status` | string | Contact scrape status | `success` |
+Simple true/false filters for common use cases:
+
+| Flag | Description | SQL Logic |
+|------|-------------|-----------|
+| `has_email` | Companies with email | `contact_email IS NOT NULL` |
+| `has_website` | Companies with website | `contact_website IS NOT NULL` |
+| `has_phone` | Companies with phone numbers | `contact_phones` array not empty |
+| `is_profitable` | Profitable companies | `net_profit > 0` |
+| `is_active` | Operating companies | `status_code = '0'` |
+
+**Examples:**
+```
+GET /companies?has_email=true&is_profitable=true
+GET /companies?has_website=true&has_phone=true
+GET /companies?is_active=true&is_profitable=false  # Active but unprofitable
+```
+
+### Advanced Filter Syntax
+
+For complex filtering, use the `filter[field][operator]=value` syntax:
+
+**Operators:**
+
+| Operator | Description | Example |
+|----------|-------------|---------|
+| `eq` | Equals (default) | `filter[municipality]=Vilnius` |
+| `neq` | Not equals | `filter[status][neq]=Bankrutavęs` |
+| `gt` | Greater than | `filter[revenue][gt]=100000` |
+| `gte` | Greater than or equal | `filter[revenue][gte]=100000` |
+| `lt` | Less than | `filter[revenue][lt]=1000000` |
+| `lte` | Less than or equal | `filter[employee_count][lte]=50` |
+| `in` | In list (multi-value) | `filter[municipality][in]=Vilnius,Kaunas,Klaipėda` |
+| `nin` | Not in list | `filter[status][nin]=Bankrutavęs,Likviduojamas` |
+| `between` | Range (inclusive) | `filter[revenue][between]=100000,1000000` |
+| `startswith` | Starts with | `filter[activity_code][startswith]=62` |
+| `endswith` | Ends with | `filter[name][endswith]=UAB` |
+| `contains` | Contains (case-insensitive) | `filter[name][contains]=software` |
+| `isnull` | Is null check | `filter[contact_email][isnull]=false` |
+
+### Filterable Fields
+
+| Category | Fields |
+|----------|--------|
+| **Identity** | `company_code`, `name`, `status`, `status_code`, `municipality`, `legal_form`, `legal_form_code`, `activity_code`, `vat_code`, `country_code` |
+| **Dates** | `registration_date` |
+| **Financial** | `revenue`, `gross_profit`, `operating_profit`, `net_profit`, `total_assets`, `total_equity`, `total_liabilities`, `share_capital`, `fiscal_year` |
+| **Employment** | `employee_count`, `sodra_debt` |
+| **Ratios** | `profit_margin`, `gross_margin`, `operating_margin`, `roa`, `roe`, `debt_ratio`, `equity_ratio`, `debt_to_equity` |
+| **Efficiency** | `revenue_per_employee`, `profit_per_employee`, `assets_per_employee` |
+| **Contacts** | `contact_email`, `contact_website`, `manager_name`, `facebook`, `linkedin`, `instagram` |
 
 ### Filter Examples
 
-**Vilnius IT companies with revenue > 100k:**
+**Multi-city IT companies with revenue €100K-€10M:**
 ```
-GET /companies?municipality=Vilnius&activity_code=62.01&min_revenue=100000
-```
-
-**Companies with email contacts:**
-```
-GET /companies?has_email=true&preset=contacts
+GET /companies?filter[municipality][in]=Vilnius,Kaunas&filter[activity_code][startswith]=62&filter[revenue][between]=100000,10000000
 ```
 
-**High-margin companies:**
+**Profitable companies with email and website:**
 ```
-GET /companies?min_profit_margin=0.2&min_revenue=50000&sort=-profit_margin
+GET /companies?is_profitable=true&has_email=true&has_website=true&fields=leads
 ```
 
-**Small businesses (1-10 employees):**
+**Large companies (50+ employees) sorted by revenue:**
 ```
-GET /companies?min_employees=1&max_employees=10
+GET /companies?filter[employee_count][gte]=50&sort=-revenue
+```
+
+**High-margin companies (profit margin > 20%):**
+```
+GET /companies?filter[profit_margin][gt]=0.2&filter[revenue][gte]=50000&sort=-profit_margin
+```
+
+**Active companies with financial data:**
+```
+GET /companies?is_active=true&filter[revenue][isnull]=false&filter[net_profit][isnull]=false
+```
+
+**Companies NOT in Vilnius:**
+```
+GET /companies?filter[municipality][neq]=Vilniaus m. sav.
 ```
 
 ---

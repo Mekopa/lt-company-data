@@ -8,6 +8,13 @@ Examples:
     filter[status][in]=Veikiantis,Reorganizuojamas
     filter[employee_count][between]=10,100
     filter[vat_code][isnull]=false
+
+Boolean flags (convenience filters):
+    has_email=true
+    has_website=true
+    has_phone=true
+    is_profitable=true
+    is_active=true
 """
 
 import re
@@ -15,6 +22,25 @@ from typing import Any, Dict, List, Optional, Tuple
 from decimal import Decimal, InvalidOperation
 
 from api.core.exceptions import InvalidFilterError
+
+
+# Boolean flag definitions - maps flag name to SQL condition
+BOOLEAN_FLAGS = {
+    "has_email": "contact_email IS NOT NULL AND contact_email != ''",
+    "has_website": "contact_website IS NOT NULL AND contact_website != ''",
+    "has_phone": "contact_phones IS NOT NULL AND array_length(contact_phones, 1) > 0",
+    "is_profitable": "net_profit > 0",
+    "is_active": "status_code = '0'",  # '0' = normal/operating status
+}
+
+# Inverse conditions for when flag=false
+BOOLEAN_FLAGS_INVERSE = {
+    "has_email": "(contact_email IS NULL OR contact_email = '')",
+    "has_website": "(contact_website IS NULL OR contact_website = '')",
+    "has_phone": "(contact_phones IS NULL OR array_length(contact_phones, 1) = 0 OR array_length(contact_phones, 1) IS NULL)",
+    "is_profitable": "(net_profit <= 0 OR net_profit IS NULL)",
+    "is_active": "status_code != '0'",
+}
 
 
 # Allowed fields for filtering
@@ -249,3 +275,38 @@ def build_where_clause(
 
     where_clause = " AND ".join(all_conditions)
     return where_clause, values, param_index
+
+
+def parse_boolean_flags(query_params: Dict[str, str]) -> List[str]:
+    """
+    Parse boolean flag parameters from query string.
+
+    Args:
+        query_params: Dictionary of query parameters
+
+    Returns:
+        List of SQL conditions (no parameterized values needed)
+
+    Example:
+        params = {"has_email": "true", "is_profitable": "false"}
+        conditions = parse_boolean_flags(params)
+        # conditions = [
+        #     "contact_email IS NOT NULL AND contact_email != ''",
+        #     "(net_profit <= 0 OR net_profit IS NULL)"
+        # ]
+    """
+    conditions = []
+
+    for flag_name in BOOLEAN_FLAGS:
+        if flag_name in query_params:
+            value = query_params[flag_name].lower()
+
+            if value in ("true", "1", "yes"):
+                # Flag is true - use positive condition
+                conditions.append(BOOLEAN_FLAGS[flag_name])
+            elif value in ("false", "0", "no"):
+                # Flag is false - use inverse condition
+                conditions.append(BOOLEAN_FLAGS_INVERSE[flag_name])
+            # If invalid value, silently ignore
+
+    return conditions

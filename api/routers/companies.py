@@ -9,7 +9,7 @@ from api.config import get_settings
 from api.core.exceptions import NotFoundError, ValidationError
 from api.core.security import APIKey, validate_api_key
 from api.models.common import Meta, PaginationInfo, Links
-from api.utils.filters import parse_filters
+from api.utils.filters import parse_filters, parse_boolean_flags
 
 router = APIRouter()
 
@@ -27,6 +27,12 @@ async def list_companies(
     sort: Optional[str] = Query(None, description="Sort fields (prefix with - for descending)"),
     # Search
     q: Optional[str] = Query(None, description="Search query (searches name)"),
+    # Boolean flags
+    has_email: Optional[bool] = Query(None, description="Filter companies with email"),
+    has_website: Optional[bool] = Query(None, description="Filter companies with website"),
+    has_phone: Optional[bool] = Query(None, description="Filter companies with phone"),
+    is_profitable: Optional[bool] = Query(None, description="Filter profitable companies (net_profit > 0)"),
+    is_active: Optional[bool] = Query(None, description="Filter active/operating companies"),
 ):
     """
     List companies with filtering, pagination, and field selection.
@@ -35,6 +41,13 @@ async def list_companies(
     - `summary`: company_code, name, legal_form, status, municipality
     - `standard`: summary + employee_count, revenue, activity_code (default)
     - `full`: all available fields
+
+    **Boolean flags:**
+    - `has_email=true` - Companies with email
+    - `has_website=true` - Companies with website
+    - `has_phone=true` - Companies with phone
+    - `is_profitable=true` - Companies with net_profit > 0
+    - `is_active=true` - Operating companies (status_code = '0')
 
     **Filtering:**
     Use query parameters like `filter[field][operator]=value`
@@ -62,6 +75,10 @@ async def list_companies(
         where_parts.append(f"name_search LIKE ${param_idx}")
         params.append(f"%{q.lower()}%")
         param_idx += 1
+
+    # Parse boolean flags (no params needed - static SQL conditions)
+    boolean_conditions = parse_boolean_flags(dict(request.query_params))
+    where_parts.extend(boolean_conditions)
 
     # Parse filters from query params (starting from current param_idx)
     filter_conditions, filter_values, param_idx = parse_filters(dict(request.query_params), start_index=param_idx)
