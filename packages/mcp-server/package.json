@@ -1,0 +1,38 @@
+{
+  "name": "lt-leads-mcp-server",
+  "version": "1.0.0",
+  "description": "MCP server for Lithuanian Company Data Service - search 222K+ companies",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "lt-leads-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "claude",
+    "lithuania",
+    "companies",
+    "leads"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,196 +1,218 @@
-# Lithuanian Company Data Service
+# Lithuanian Company Data Platform
 
-Database, ETL pipeline, and REST API for Lithuanian company data from government sources.
+Comprehensive platform for searching and analyzing 222K+ Lithuanian companies with financial data, employment records, and contact information.
+
+## Components
+
+- **Database**: PostgreSQL with 7 normalized tables + materialized views
+- **API**: FastAPI REST service with async PostgreSQL, authentication, advanced filtering
+- **MCP Server**: Model Context Protocol server for Claude integration
+- **ETL**: Python pipeline for ingesting government data sources
 
 ## Quick Start
 
-### 1. Start PostgreSQL
+### Option 1: Docker (Recommended)
 
 ```bash
-cd lt-company-data-service
-docker-compose up -d
+# Clone the repository
+git clone https://github.com/YOUR_USERNAME/lt-company-data.git
+cd lt-company-data
+
+# Copy environment configuration
+cp .env.example .env
+# Edit .env with your settings
+
+# Start all services
+npm run docker:up
+
+# Check service health
+npm run docker:ps
+
+# View logs
+npm run docker:logs
 ```
 
-This will:
-- Start PostgreSQL on port 5433
-- Automatically run schema SQL files from `./schema/`
+Services will be available at:
+- **API**: http://localhost:8001/api/v1/docs
+- **MCP**: http://localhost:3001/health
+- **Database**: localhost:5432
 
-### 2. Install Python dependencies
+### Option 2: Local Development
+
+#### Prerequisites
+- Node.js 18+
+- Python 3.11+
+- PostgreSQL 15+
+
+#### Setup
 
 ```bash
-pip install -r etl/requirements.txt
-pip install -r api/requirements.txt
+# 1. Start PostgreSQL
+npm run docker:up db  # or use your local PostgreSQL
+
+# 2. Install and build MCP server
+cd packages/mcp-server
+npm install
+npm run build
+cd ../..
+
+# 3. Install API dependencies
+cd packages/api
+pip install -r requirements.txt
+cd ../..
+
+# 4. Set environment variables
+export $(cat .env | xargs)
+
+# 5. Run API
+cd packages/api
+uvicorn api.main:app --reload --port 8001 &
+
+# 6. Run MCP server
+cd packages/mcp-server
+npm run dev
 ```
-
-### 3. Run ETL Pipeline
-
-```bash
-# Full pipeline
-python -m etl.load_all
-
-# Or run specific steps
-python -m etl.load_all --step reference
-python -m etl.load_all --step companies
-python -m etl.load_all --step employment
-python -m etl.load_all --step vat
-python -m etl.load_all --step financials
-python -m etl.load_all --step capital
-python -m etl.load_all --step shareholders
-python -m etl.load_all --step views
-
-# Just refresh the materialized view
-python -m etl.load_all --refresh-view
-
-# Show statistics
-python -m etl.load_all --stats
-```
-
-### 4. Start the API
-
-```bash
-# Generate an API key
-python scripts/generate_api_key.py premium "My Key"
-# Save the key! It cannot be retrieved later.
-
-# Start the API server
-uvicorn api.main:app --host 0.0.0.0 --port 8000
-
-# Access API docs
-open http://localhost:8000/api/v1/docs
-```
-
-### 5. Query via API
-
-```bash
-# Health check (no auth)
-curl http://localhost:8000/api/v1/health
-
-# List companies
-curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:8000/api/v1/companies?page_size=10"
-
-# Search with filters
-curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:8000/api/v1/companies?filter[activity_code][startswith]=62&filter[revenue][gte]=1000000"
-
-# Get single company
-curl -H "X-API-Key: YOUR_KEY" \
-  "http://localhost:8000/api/v1/companies/122351387"
-```
-
-### 6. Query via SQL (Alternative)
-
-```bash
-# Connect to database
-psql -h localhost -p 5433 -U postgres -d companies
-
-# Run test queries
-\i queries/test_companies.sql
-\i queries/test_financials.sql
-\i queries/test_overview.sql
-```
-
-## Data Sources
-
-| File | Description | Records |
-|------|-------------|---------|
-| JAR_IREGISTRUOTI.csv | Master company registry | 222,610 |
-| daily-2025-10.csv | SODRA employment data | 3,892,536 |
-| VMI_MokesciuMoketojas.csv | Tax/VAT registry | 910,257 |
-| PelnoAtaskaita.csv | Profit/Loss statements | 3,232,740 |
-| BalansoAtaskaita.csv | Balance sheets | 4,799,743 |
-| JuridinisAsmuo_mapping.csv | UUID to ja_kodas mapping | 529,504 |
-| JAR_Kapitalas.csv | Share capital | 101,235 |
-| JADIS_Dalyviai.csv | Shareholder counts | 172,845 |
-| EVRK_klasifikatorius.csv | Industry codes | 1,771 |
-
-## Database Schema
-
-### Main Tables
-
-- `companies` - Core company data (222K records)
-- `company_employment` - SODRA snapshots (latest per company)
-- `financial_statements` - Yearly financials (pivoted)
-- `company_capital` - Share capital
-- `company_shareholders` - Shareholder counts
-
-### Reference Tables
-
-- `countries` - Supported countries (LT, future: LV, EE)
-- `legal_forms` - UAB, AB, MB, etc.
-- `activity_codes` - EVRK/NACE industry codes
-- `uuid_mapping` - Links financial data to companies
-
-### Materialized View
-
-- `company_overview` - Denormalized view with latest data per company
-
-## Example Queries
-
-```sql
--- Find IT companies with employees
-SELECT company_code, name, employee_count, revenue
-FROM company_overview
-WHERE activity_code LIKE '62%'
-  AND employee_count > 10
-ORDER BY revenue DESC
-LIMIT 20;
-
--- Top companies by revenue
-SELECT company_code, name, revenue, net_profit
-FROM company_overview
-WHERE revenue > 1000000
-ORDER BY revenue DESC
-LIMIT 10;
-
--- Companies in Vilnius
-SELECT company_code, name, employee_count
-FROM company_overview
-WHERE municipality LIKE 'Vilniaus%'
-ORDER BY employee_count DESC
-LIMIT 20;
-```
-
-## API Endpoints
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /api/v1/companies` | List companies with filtering |
-| `GET /api/v1/companies/{code}` | Get single company |
-| `POST /api/v1/companies/batch` | Batch lookup (max 500) |
-| `GET /api/v1/companies/{code}/financials` | Financial history |
-| `POST /api/v1/search` | Advanced search |
-| `GET /api/v1/stats/summary` | Dataset statistics |
-| `GET /api/v1/industries` | EVRK codes |
-| `GET /api/v1/municipalities` | Municipalities |
-| `GET /api/v1/health` | Health check (no auth) |
-
-See [DOCUMENTATION.md](DOCUMENTATION.md) for full API reference.
 
 ## Project Structure
 
 ```
-lt-company-data-service/
-├── docker-compose.yml      # PostgreSQL
-├── schema/                 # SQL schema files
-│   ├── 001_reference_tables.sql
-│   ├── 002_core_tables.sql
-│   ├── 003_indexes.sql
-│   ├── 004_views.sql
-│   └── 005_api_tables.sql
-├── etl/                    # Python ETL
-│   ├── load_all.py         # Main entry point
-│   ├── config.py           # Configuration
-│   └── loaders/            # Data loaders
-├── api/                    # REST API (FastAPI)
-│   ├── main.py             # Application
-│   ├── config.py           # Settings
-│   ├── core/               # Database, auth, exceptions
-│   ├── routers/            # Endpoint handlers
-│   └── utils/              # Filter parsing
-├── scripts/
-│   └── generate_api_key.py # Key generator
-├── queries/                # Test SQL queries
-├── .env                    # Configuration
-└── README.md
+lt-company-data/
+├── packages/
+│   ├── mcp-server/    # TypeScript MCP server
+│   ├── api/           # Python FastAPI service
+│   └── etl/           # ETL pipeline
+├── database/          # PostgreSQL schema & queries
+│   ├── schema/        # Migration SQL files
+│   └── queries/       # Example queries
+├── docker/            # Docker compose configurations
+├── scripts/           # Utility scripts
+└── docs/              # Documentation
 ```
+
+## Data Files
+
+This repository does not include the large CSV data files (4.4GB). Data files are stored at `/home/mekopa/LT_companies_data/` and include:
+
+- `JAR_IREGISTRUOTI.csv` - Company registry
+- `daily-2025-10.csv` - Employment data
+- `VMI_MokesciuMoketojas.csv` - VAT taxpayer info
+- `PelnoAtaskaita.csv` - Profit & Loss statements
+- `BalansoAtaskaita.csv` - Balance Sheet statements
+- `JAR_Kapitalas.csv` - Share capital
+- `JADIS_Dalyviai.csv` - Shareholders
+- `EVRK_klasifikatorius.csv` - Industry codes
+
+Set the `DATA_DIR` environment variable to point to your data files location.
+
+## Documentation
+
+- [API Documentation](docs/API_DOCUMENTATION.md) - REST API endpoints and usage
+- [Full Documentation](docs/DOCUMENTATION.md) - Complete system documentation
+- [MCP Server README](packages/mcp-server/README.md) - MCP server details
+- [Database Schema](database/schema/) - SQL schema files
+
+## Development
+
+### Available Scripts
+
+```bash
+# Build all packages
+npm run build
+
+# Build MCP server only
+npm run build:mcp
+
+# Run MCP server in development mode
+npm run dev:mcp
+
+# Type check all TypeScript
+npm run typecheck
+
+# Docker commands
+npm run docker:up        # Start all services
+npm run docker:down      # Stop all services
+npm run docker:dev       # Start in development mode
+npm run docker:logs      # View logs
+npm run docker:ps        # Check status
+```
+
+### Running ETL
+
+```bash
+# Install dependencies
+cd packages/etl
+pip install -r requirements.txt
+
+# Load all data
+python -m etl.load_all
+
+# Load specific step
+python -m etl.load_all --step reference
+
+# Show database statistics
+python -m etl.load_all --stats
+
+# Refresh materialized view
+python -m etl.load_all --refresh-view
+```
+
+## API Usage
+
+### Authentication
+
+All API requests require an API key:
+
+```bash
+curl -H "X-API-Key: sk_dev_test_key_12345" \
+  http://localhost:8001/api/v1/companies?page_size=5
+```
+
+### Example Queries
+
+```bash
+# Search companies
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:8001/api/v1/companies?filter[revenue][gte]=1000000&has_email=true"
+
+# Get company details
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:8001/api/v1/companies/123456789"
+
+# Get financial history
+curl -H "X-API-Key: YOUR_KEY" \
+  "http://localhost:8001/api/v1/companies/123456789/financials"
+```
+
+## MCP Integration
+
+Add to your Claude configuration (`~/.claude/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "lt-leads": {
+      "command": "node",
+      "args": ["/path/to/lt-company-data/packages/mcp-server/dist/index.js"],
+      "env": {
+        "LT_LEADS_API_URL": "http://localhost:8001/api/v1",
+        "LT_LEADS_API_KEY": "your_api_key"
+      }
+    }
+  }
+}
+```
+
+## Contributing
+
+This is a personal project. If you find issues or have suggestions, feel free to open an issue.
+
+## License
+
+MIT License - see LICENSE file for details.
+
+## Acknowledgments
+
+Data sourced from Lithuanian government registries:
+- JAR (Register of Legal Entities)
+- SODRA (Social Insurance)
+- VMI (Tax Authority)

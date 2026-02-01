@@ -1,0 +1,33 @@
+{
+  "name": "lt-company-data",
+  "version": "1.0.0",
+  "description": "Comprehensive platform for searching and analyzing 222K+ Lithuanian companies with financial data, employment records, and contact information",
+  "private": true,
+  "workspaces": [
+    "packages/mcp-server"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "build:mcp": "npm run build --workspace=packages/mcp-server",
+    "dev:mcp": "npm run dev --workspace=packages/mcp-server",
+    "typecheck": "npm run typecheck --workspaces",
+    "docker:up": "cd docker && docker compose up -d",
+    "docker:down": "cd docker && docker compose down",
+    "docker:dev": "cd docker && docker compose -f docker-compose.yml -f docker-compose.dev.yml up",
+    "docker:logs": "cd docker && docker compose logs -f",
+    "docker:ps": "cd docker && docker compose ps"
+  },
+  "keywords": [
+    "lithuania",
+    "companies",
+    "business-data",
+    "api",
+    "mcp",
+    "fastapi"
+  ],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  }
+}

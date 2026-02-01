@@ -1,0 +1,19 @@
+version: '3.8'
+
+# Development overrides for docker-compose.yml
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+
+services:
+  api:
+    volumes:
+      - ../packages/api/api:/app/api:ro
+    environment:
+      - DEBUG=true
+      - RELOAD=true
+    command: ["python", "-m", "uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  mcp:
+    volumes:
+      - ../packages/mcp-server/dist:/app/dist:ro
+    environment:
+      - NODE_ENV=development

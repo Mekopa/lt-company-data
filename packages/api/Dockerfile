@@ -1,4 +1,3 @@
-# Lithuanian Company Data Service - API
 FROM python:3.11-slim
 
 # Set environment variables
@@ -16,13 +15,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first (for layer caching)
-COPY api/requirements.txt ./requirements.txt
+COPY packages/api/requirements.txt ./requirements.txt
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
-COPY api/ ./api/
+COPY packages/api/api ./api/
 
 # Create non-root user for security
 RUN useradd --create-home --shell /bin/bash appuser && \
